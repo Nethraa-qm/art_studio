@@ -3,7 +3,7 @@ import io
 import json
 import os
 import uuid
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageEnhance, ImageOps, ImageDraw
 import streamlit as st
 
 UPLOAD_DIR = "uploads"
@@ -70,10 +70,66 @@ if uploaded is not None:
 
   # Apply rotation first so crop dimensions reflect the rotated orientation
   edited = img.rotate(-rotate_angle, expand=True) if rotate_angle != 0 else img.copy()
+  from PIL import ImageDraw
 
+
+def get_crop_box(width, height, ratio_label, scale_pct, center_x_pct, center_y_pct):
+    scale = max(0.05, min(1.0, scale_pct / 100.0))
+
+    ratios = {
+        "1:1": 1.0,
+        "4:3": 4 / 3,
+        "16:9": 16 / 9,
+        "3:4": 3 / 4,
+    }
+
+    if ratio_label == "Free":
+        crop_w = max(1, int(width * scale))
+        crop_h = max(1, int(height * scale))
+    else:
+        target_ratio = ratios[ratio_label]
+        max_w = width * scale
+        max_h = height * scale
+        if max_w / max_h > target_ratio:
+            crop_h = max_h
+            crop_w = crop_h * target_ratio
+        else:
+            crop_w = max_w
+            crop_h = crop_w / target_ratio
+        crop_w = max(1, int(round(crop_w)))
+        crop_h = max(1, int(round(crop_h)))
+
+    cx = (center_x_pct / 100.0) * width
+    cy = (center_y_pct / 100.0) * height
+
+    left = int(round(cx - crop_w / 2))
+    top = int(round(cy - crop_h / 2))
+
+    if left < 0:
+        left = 0
+    if top < 0:
+        top = 0
+    if left + crop_w > width:
+        left = max(0, width - crop_w)
+    if top + crop_h > height:
+        top = max(0, height - crop_h)
+
+    return (left, top, min(width, left + crop_w), min(height, top + crop_h))
+
+
+def draw_crop_overlay(img, box):
+    preview = img.convert("RGBA").copy()
+    overlay = Image.new("RGBA", preview.size, (0, 0, 0, 110))
+    draw_mask = ImageDraw.Draw(overlay)
+    draw_mask.rectangle(box, fill=(0, 0, 0, 0))
+
+    combined = Image.alpha_composite(preview, overlay)
+    draw_border = ImageDraw.Draw(combined)
+    draw_border.rectangle(box, outline=(255, 90, 95, 255), width=3)
+    return combined.convert("RGB")
   # Edge-trim crop controls (percentage from each edge)
-  with st.expander("✂️ Crop Edges", expanded=False):
-    c1, c2 = st.columns(2)
+    with st.expander("✂️ Crop Edges", expanded=False):
+        c1, c2 = st.columns(2)
     with c1:
       crop_left = st.slider("Trim Left (%)", 0, 45, 0)
       crop_top = st.slider("Trim Top (%)", 0, 45, 0)
@@ -90,36 +146,45 @@ if uploaded is not None:
     if right_px > left_px and bottom_px > top_px:
       edited = edited.crop((left_px, top_px, right_px, bottom_px))
 
-  if mirror_h:
-    edited = ImageOps.mirror(edited)
-  edited = ImageEnhance.Brightness(edited).enhance(brightness)
-  edited = ImageEnhance.Contrast(edited).enhance(contrast)
-  if grayscale:
+    if mirror_h:
+        edited = ImageOps.mirror(edited)
+        edited = ImageEnhance.Brightness(edited).enhance(brightness)
+    edited = ImageEnhance.Contrast(edited).enhance(contrast)
+if grayscale:
     edited = edited.convert("L").convert("RGB")
 
-  st.caption(f"Output size: {edited.width} × {edited.height} px")
-  st.image(edited, use_container_width=True)
+    st.caption(f"Output size: {edited.width} × {edited.height} px")
+    st.image(edited, use_container_width=True)
 
   # Direct download button
-  buf = io.BytesIO()
-  edited.save(buf, format="PNG")
-  st.download_button(
+    buf = io.BytesIO()
+    edited.save(buf, format="PNG")
+    st.download_button(
       "⬇️ Download Edited PNG",
       data=buf.getvalue(),
       file_name="edited_artwork.png",
       mime="image/png",
   )
 
-  st.subheader("Save Edited Image to Art Gallery")
-  with st.form("save_edited_form"):
-    title = st.text_input("Title*", placeholder="e.g., Cropped Portrait Study")
+    st.subheader("Save Edited Image to Art Gallery")
+    with st.form("save_edited_form"):
+        title = st.text_input("Title*", placeholder="e.g., Cropped Portrait Study")
     style = st.text_input("Style*", value="Study")
     medium = st.text_input("Medium", placeholder="e.g., Digital edit / Graphite prep")
     date_created = st.date_input("Date", value=datetime.today())
+    w_edit, h_edit = edited.size
+    box = get_crop_box(
+        w_edit,
+        h_edit,
+        st.session_state.get("crop_ratio_select", "Free"),
+        st.session_state.get("crop_size_slider", 100),
+        st.session_state.get("crop_x_slider", 50),
+        st.session_state.get("crop_y_slider", 50),
+)
     notes = st.text_area(
         "Notes",
         value=(
-            f"Rotate {rotate_angle}°, Crop L/T/R/B={crop_left}/{crop_top}/{crop_right}/{crop_bottom}%, "
+            f"Rotate {rotate_angle}°, Crop box {box}, "
             f"Brightness {brightness:.2f}, Contrast {contrast:.2f}"
         ),
     )
